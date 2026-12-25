@@ -481,6 +481,11 @@
             line-height: 1;
             color: #fff2c9;
         }
+        #grid[data-suggest="audio"] .card.hidden.chord-back,
+        #grid[data-suggest="word"] .card.hidden:not(.chord-back) {
+            border-color: var(--accent);
+            box-shadow: inset 0 0 18px var(--accent-soft);
+        }
         #toast {
             position: fixed;
             top: 20px;
@@ -2536,6 +2541,12 @@
         }
 
         function updateRevealedHighlights() {
+            const grid = document.getElementById("grid");
+            if (grid.classList.contains("marked-chords") && revealedOrder.length === 1) {
+                grid.dataset.suggest = cards[revealedOrder[0]].card_type === "audio" ? "word" : "audio";
+            } else {
+                delete grid.dataset.suggest;
+            }
             document.querySelectorAll(".card.revealed-first, .card.revealed-second, .card.revealed-audio-pending").forEach((element) => {
                 element.classList.remove("revealed-first", "revealed-second", "revealed-audio-pending");
             });
@@ -4176,6 +4187,10 @@
                 const card = document.getElementById(`card-${i}`);
                 if (card && cards[i]) revealCardElement(card, cards[i]);
             });
+            if (data.show_chord_backs && data.revealed?.length) {
+                revealedOrder = data.revealed.filter(i => cards[i] && !matched.has(i));
+                updateRevealedHighlights();
+            }
             if (!isSoloMode) updatePlayers();
             renderImagePairTracker();
             renderTranslationHint();
@@ -4369,6 +4384,7 @@
             trackerPreviewUsedThisTurn = false;
             data.indices.forEach(i => matched.add(i));
             revealedOrder = revealedOrder.filter((index) => !data.indices.includes(index));
+            updateRevealedHighlights();
             const matchedCards = data.indices.map(i => document.getElementById(`card-${i}`)).filter(Boolean);
             requestAnimationFrame(() => {
                 matchedCards.forEach(card => {
@@ -4620,6 +4636,8 @@
         function drawGrid(showChordBacks) {
             console.log("[DEBUG] Piirretään ruudukko...");
             const grid = document.getElementById("grid");
+            grid.classList.toggle("marked-chords", showChordBacks);
+            delete grid.dataset.suggest;
             grid.innerHTML = "";
             syncGridLayout();
             updateRoundActionsVisibility();
