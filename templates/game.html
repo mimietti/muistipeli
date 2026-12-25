@@ -1622,25 +1622,25 @@
         const translationHintLabel = document.getElementById("translation-hint-label");
         const NASHVILLE_C_MAJOR = {
             "C major": { num: "I",    order: 1 },
-            "D minor": { num: "II",   order: 2 },
-            "E minor": { num: "III",  order: 3 },
-            "E major": { num: "V",    order: 3.5 },
+            "D minor": { num: "ii",   order: 2 },
+            "E minor": { num: "iii",  order: 3 },
+            "E major": { num: "III",  order: 3.5 },
             "F major": { num: "IV",   order: 4 },
             "G major": { num: "V",    order: 5 },
             "G7":      { num: "V7",   order: 6 },
-            "A minor": { num: "VI",   order: 7 },
-            "B dim":   { num: "VII°", order: 8 },
+            "A minor": { num: "vi",   order: 7 },
+            "B dim":   { num: "vii°", order: 8 },
         };
+        function trackerChordInfo(entry) {
+            if (!entry.indices.some(index => cards[index]?.card_type === "audio")) return null;
+            return NASHVILLE_C_MAJOR[entry.label];
+        }
         function nashvilleChipLabel(entry) {
-            if (!entry.indices.length) return entry.label;
-            const firstCard = cards[entry.indices[0]];
-            if (!firstCard || firstCard.card_type !== "audio") return entry.label;
-            const info = NASHVILLE_C_MAJOR[entry.label];
+            const info = trackerChordInfo(entry);
             return info ? `${entry.label} (${info.num})` : entry.label;
         }
         function nashvilleSortOrder(entry) {
-            if (!entry.indices.some(index => cards[index]?.card_type === "audio")) return 999;
-            return (NASHVILLE_C_MAJOR[entry.label] || {}).order || 999;
+            return trackerChordInfo(entry)?.order ?? 999;
         }
 
         let cards = [];
