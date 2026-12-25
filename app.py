@@ -130,7 +130,7 @@ VERBOSE_DEBUG = str(os.getenv("VERBOSE_DEBUG", "0")).lower() in {"1", "true", "y
 RECONNECT_GRACE_SECONDS = max(30, int(os.getenv("RECONNECT_GRACE_SECONDS", "300")))
 PAGE_TRANSITION_GRACE_SECONDS = 5
 DISCONNECT_NOTIFY_DELAY_SECONDS = 10
-APP_VERSION = "Beta v0.12 (2026-05-10)"
+APP_VERSION = "Beta v0.12 (2026-12-25)"
 BOT_USERNAME = "Muistibotti"
 BOT_FIRST_FLIP_DELAY_SECONDS = 2.5
 BOT_SECOND_FLIP_DELAY_SECONDS = 1.9
@@ -228,6 +228,7 @@ class RoomState:
     gomoku_results_acks: set = field(default_factory=set)
     queue_round_prepared: bool = False
     chord_audio_type: str = "single"  # single | progression
+    show_chord_backs: bool = False
     chord_tempo_seconds: float = 2.5  # per-chord duration for bot timing
     gomoku_board: dict = field(default_factory=dict)   # {cell_idx: "white"|"black"}
     gomoku_white_history: list = field(default_factory=list)  # last N white positions (most recent last)
@@ -243,6 +244,7 @@ class RoomState:
     major_minor_errors: int = 0
     major_minor_answer: str = ""
     major_minor_question: dict = field(default_factory=dict)
+    football_manager: dict = field(default_factory=dict)
 
 
 # --- Global indexes (not game state) ---
@@ -2139,6 +2141,7 @@ def launch_grid_round(room):
         "game_mode": room.game_mode,
         "card_mode": room.card_mode,
         "chord_audio_type": room.chord_audio_type,
+        "show_chord_backs": room.show_chord_backs,
         "image_pair_tracker": build_image_pair_tracker_entries(room),
         "target_language": room.target_language,
         "native_language": room.native_language,
@@ -2227,6 +2230,199 @@ def launch_major_minor_round(room):
         "room_id": room.room_id,
     }, room_id=room.room_id)
     emit_major_minor_question(room)
+
+
+FM_TEAM_NAMES = [
+    "Northbridge Athletic", "Ironworks United", "Harbour City", "Meadow Park",
+    "Old Borough", "Redhill Rovers", "Stonebridge", "Kingsport Town",
+]
+FM_FORMATIONS = {
+    "balanced": {"attack": 0.0, "defence": 0.0, "risk": 0.0, "label": "Balanced"},
+    "attacking": {"attack": 0.16, "defence": -0.08, "risk": 0.08, "label": "Attacking"},
+    "defensive": {"attack": -0.10, "defence": 0.16, "risk": -0.04, "label": "Defensive"},
+}
+FM_PRESSING = {
+    "normal": {"attack": 0.0, "fitness": 0, "label": "Normal"},
+    "high": {"attack": 0.08, "fitness": -4, "label": "High press"},
+    "low": {"attack": -0.04, "fitness": 2, "label": "Low block"},
+}
+
+
+def _fm_make_team(name, is_player=False):
+    strength = random.randint(48, 72) + (8 if is_player else 0)
+    return {
+        "name": name,
+        "played": 0,
+        "won": 0,
+        "drawn": 0,
+        "lost": 0,
+        "gf": 0,
+        "ga": 0,
+        "points": 0,
+        "strength": max(42, min(86, strength)),
+        "fitness": 92 if is_player else random.randint(78, 96),
+        "morale": 58 if is_player else random.randint(45, 70),
+        "is_player": is_player,
+    }
+
+
+def _fm_build_fixtures(team_names):
+    teams = list(team_names)
+    rounds = []
+    n = len(teams)
+    rotation = teams[:]
+    for round_idx in range(n - 1):
+        pairs = []
+        for i in range(n // 2):
+            home = rotation[i]
+            away = rotation[n - 1 - i]
+            if round_idx % 2:
+                home, away = away, home
+            pairs.append((home, away))
+        rounds.append(pairs)
+        rotation = [rotation[0]] + [rotation[-1]] + rotation[1:-1]
+    return rounds
+
+
+def init_football_manager_state(room, manager_name):
+    club_name = f"{manager_name[:18] or 'Player'} FC"
+    names = [club_name] + FM_TEAM_NAMES[:7]
+    teams = [_fm_make_team(name, is_player=(name == club_name)) for name in names]
+    room.football_manager = {
+        "manager": manager_name,
+        "club": club_name,
+        "round": 0,
+        "mode": "original",
+        "formation": "balanced",
+        "pressing": "normal",
+        "budget": 120,
+        "fixtures": _fm_build_fixtures(names),
+        "teams": teams,
+        "last_match": None,
+        "season_over": False,
+    }
+    return room.football_manager
+
+
+def fm_table(state):
+    return sorted(
+        state.get("teams", []),
+        key=lambda t: (t.get("points", 0), t.get("gf", 0) - t.get("ga", 0), t.get("gf", 0), t.get("strength", 0)),
+        reverse=True,
+    )
+
+
+def fm_public_state(room):
+    state = room.football_manager or {}
+    return {
+        "manager": state.get("manager", ""),
+        "club": state.get("club", ""),
+        "round": state.get("round", 0),
+        "total_rounds": len(state.get("fixtures", [])),
+        "mode": state.get("mode", "original"),
+        "formation": state.get("formation", "balanced"),
+        "pressing": state.get("pressing", "normal"),
+        "budget": state.get("budget", 0),
+        "table": fm_table(state),
+        "next_fixture": fm_next_player_fixture(state),
+        "last_match": state.get("last_match"),
+        "season_over": bool(state.get("season_over")),
+        "room_id": room.room_id,
+        "inspiration": "Inspired by the classic 1982 Football Manager by Kevin Toms.",
+    }
+
+
+def fm_next_player_fixture(state):
+    round_idx = state.get("round", 0)
+    fixtures = state.get("fixtures", [])
+    club = state.get("club", "")
+    if round_idx >= len(fixtures):
+        return None
+    for home, away in fixtures[round_idx]:
+        if club in {home, away}:
+            return {"home": home, "away": away}
+    return None
+
+
+def fm_find_team(state, name):
+    return next((team for team in state.get("teams", []) if team.get("name") == name), None)
+
+
+def fm_scoreline(home_team, away_team, state, player_tactics=None):
+    mode = state.get("mode", "original")
+    player_tactics = player_tactics or {}
+    home_power = home_team["strength"] + home_team["fitness"] * 0.18 + home_team["morale"] * 0.14 + 5
+    away_power = away_team["strength"] + away_team["fitness"] * 0.18 + away_team["morale"] * 0.14
+    log = []
+    if mode == "modern":
+        for team, side in ((home_team, "home"), (away_team, "away")):
+            if not team.get("is_player"):
+                continue
+            formation = FM_FORMATIONS.get(player_tactics.get("formation"), FM_FORMATIONS["balanced"])
+            pressing = FM_PRESSING.get(player_tactics.get("pressing"), FM_PRESSING["normal"])
+            swing = (formation["attack"] + pressing["attack"]) * 28
+            if side == "home":
+                home_power += swing
+                away_power -= formation["defence"] * 18
+            else:
+                away_power += swing
+                home_power -= formation["defence"] * 18
+            team["fitness"] = max(35, min(100, team["fitness"] + pressing["fitness"]))
+            log.append(f"Tactical plan: {formation['label']}, {pressing['label']}.")
+    ratio_home = home_power / max(1, away_power)
+    ratio_away = away_power / max(1, home_power)
+    if mode == "original":
+        home_goals = max(0, int(random.random() * 3 + random.random() * ratio_home * 2.2))
+        away_goals = max(0, int(random.random() * 2.6 + random.random() * ratio_away * 2.0))
+    else:
+        home_xg = max(0.15, 1.2 * ratio_home + random.uniform(-0.35, 0.55))
+        away_xg = max(0.10, 1.0 * ratio_away + random.uniform(-0.35, 0.50))
+        home_goals = sum(1 for _ in range(5) if random.random() < min(0.62, home_xg / 5))
+        away_goals = sum(1 for _ in range(5) if random.random() < min(0.58, away_xg / 5))
+        log.append(f"Pressure: {home_team['name']} {home_xg:.1f} xG, {away_team['name']} {away_xg:.1f} xG.")
+    minute_count = max(2, home_goals + away_goals + random.randint(1, 3))
+    for _ in range(minute_count):
+        minute = random.randint(6, 90)
+        event_team = home_team["name"] if random.random() < home_power / (home_power + away_power) else away_team["name"]
+        log.append(f"{minute}' {event_team} creates a chance.")
+    return home_goals, away_goals, sorted(log, key=lambda row: int(row.split("'")[0]) if "'" in row and row.split("'")[0].isdigit() else 0)
+
+
+def fm_apply_result(home, away, hg, ag):
+    home["played"] += 1
+    away["played"] += 1
+    home["gf"] += hg
+    home["ga"] += ag
+    away["gf"] += ag
+    away["ga"] += hg
+    if hg > ag:
+        home["won"] += 1; away["lost"] += 1; home["points"] += 3
+        home["morale"] = min(100, home["morale"] + 5); away["morale"] = max(0, away["morale"] - 4)
+    elif ag > hg:
+        away["won"] += 1; home["lost"] += 1; away["points"] += 3
+        away["morale"] = min(100, away["morale"] + 5); home["morale"] = max(0, home["morale"] - 4)
+    else:
+        home["drawn"] += 1; away["drawn"] += 1; home["points"] += 1; away["points"] += 1
+        home["morale"] = min(100, home["morale"] + 1); away["morale"] = min(100, away["morale"] + 1)
+    home["fitness"] = max(35, home["fitness"] - random.randint(1, 5))
+    away["fitness"] = max(35, away["fitness"] - random.randint(1, 5))
+
+
+def launch_football_manager_round(room):
+    if not is_solo(room):
+        emit_to_room("game_setup_error", {"reason": "Football Manager is a solo mode."}, room_id=room.room_id)
+        return
+    room.status = "playing"
+    room.game_mode = "football_manager"
+    room.card_mode = "football_manager"
+    room.grid_data = []
+    room.player_order = [v["username"] for v in get_effective_players_ordered(room)]
+    manager = room.player_order[0] if room.player_order else "Manager"
+    if not room.football_manager:
+        init_football_manager_state(room, manager)
+    for p in room.players.values():
+        p["in_waiting"] = False
+    emit_to_room("init_football_manager", fm_public_state(room), room_id=room.room_id)
 
 
 def conclude_round(winner_label, room, surrendered_by=None):
@@ -3872,10 +4068,10 @@ def on_join(data):
     requested_play_mode = "solo" if wants_solo else ("bot" if wants_bot else "queue")
     explicit_card_mode = "card_mode" in (data or {})
     preferred_card_mode = str((data or {}).get("card_mode") or "image_word").strip().lower()
-    if preferred_card_mode not in {"images", "image_word", "words", "chords", "same_chords", "gomoku", "major_minor"}:
+    if preferred_card_mode not in {"images", "image_word", "words", "chords", "same_chords", "gomoku", "major_minor", "football_manager"}:
         preferred_card_mode = "image_word"
     preferred_target_language = str((data or {}).get("target_language") or "").strip().lower()
-    if preferred_card_mode in {"images", "chords", "same_chords", "gomoku", "major_minor"}:
+    if preferred_card_mode in {"images", "chords", "same_chords", "gomoku", "major_minor", "football_manager"}:
         preferred_target_language = ""
 
     if not reconnect_token:
@@ -4098,6 +4294,10 @@ def handle_grid_request(data=None):
             })
         return
 
+    if room.card_mode == "football_manager" and room.status in ("playing", "results"):
+        emit("init_football_manager", fm_public_state(room))
+        return
+
     if room.queue_round_prepared and queue_can_prepare_round_while_waiting(room):
         emit("queue_round_prepared", build_lobby_payload(room))
         emit("no_grid", {"reason": "queue_round_prepared"})
@@ -4150,6 +4350,7 @@ def handle_grid_request(data=None):
         "game_mode": room.game_mode,
         "card_mode": room.card_mode,
         "chord_audio_type": room.chord_audio_type,
+        "show_chord_backs": room.show_chord_backs,
         "image_pair_tracker": build_image_pair_tracker_entries(room),
         "target_language": room.target_language,
         "native_language": room.native_language,
@@ -4186,6 +4387,9 @@ def handle_ready_for_game():
             "win_line": list(room.gomoku_win_line),
         })
         return
+    if room.card_mode == "football_manager" and room.status in ("playing", "results"):
+        emit("init_football_manager", fm_public_state(room))
+        return
     if room.grid_data and len(room.grid_data) == 16:
         current_player_name = (
             room.player_order[room.turn] if room.player_order and 0 <= room.turn < len(room.player_order) else None
@@ -4198,6 +4402,7 @@ def handle_ready_for_game():
             "game_mode": room.game_mode,
             "card_mode": room.card_mode,
             "chord_audio_type": room.chord_audio_type,
+            "show_chord_backs": room.show_chord_backs,
             "image_pair_tracker": build_image_pair_tracker_entries(room),
             "target_language": room.target_language,
             "native_language": room.native_language,
@@ -4308,15 +4513,26 @@ def handle_start_custom_game(data=None):
         room.round_starter = get_round_starter_name(room)
         launch_major_minor_round(room)
         return
-    if mode not in {"manual", "theme", "random", "chords", "same_chords", "gomoku"}:
+    if mode == "football_manager" or card_mode == "football_manager":
+        room.card_mode = "football_manager"
+        room.game_mode = "football_manager"
+        room.football_manager = {}
+        all_ui_langs = {"fi", "en"} | set(SUPPORTED_LANGUAGES.keys())
+        room.ui_language = ui_language if ui_language in all_ui_langs else "en"
+        room.player_order = [v["username"] for v in get_effective_players_ordered(room)]
+        room.round_starter = get_round_starter_name(room)
+        launch_football_manager_round(room)
+        return
+    if mode not in {"manual", "theme", "random", "chords", "same_chords", "gomoku", "football_manager"}:
         mode = "manual"
-    if card_mode not in {"images", "image_word", "words", "chords", "same_chords", "gomoku", "major_minor"}:
+    if card_mode not in {"images", "image_word", "words", "chords", "same_chords", "gomoku", "major_minor", "football_manager"}:
         card_mode = "image_word"
     all_ui_langs = {"fi", "en"} | set(SUPPORTED_LANGUAGES.keys())
     room.ui_language = ui_language if ui_language in all_ui_langs else "en"
     room.native_language = room.ui_language
     room.card_mode = card_mode
     room.chord_audio_type = chord_audio_type
+    room.show_chord_backs = card_mode == "chords" and data.get("show_chord_backs") is True
     room.chord_tempo_seconds = chord_tempo
     if room.play_mode == "bot":
         room.bot_difficulty = bot_difficulty if bot_difficulty in BOT_MEMORY_USE_PROBABILITY else "easy"
@@ -4762,6 +4978,86 @@ def handle_major_minor_next(data=None):
     emit_major_minor_question(room)
 
 
+@socketio.on("football_manager_settings")
+def handle_football_manager_settings(data=None):
+    _, player_info = resolve_player_for_event(data)
+    if not player_info:
+        return
+    room = resolve_room_for_event(data, player_info)
+    if room.card_mode != "football_manager" or room.status not in {"playing", "results"}:
+        return
+    state = room.football_manager or init_football_manager_state(room, player_info.get("username", "Manager"))
+    mode = str((data or {}).get("mode") or state.get("mode") or "original").strip().lower()
+    formation = str((data or {}).get("formation") or state.get("formation") or "balanced").strip().lower()
+    pressing = str((data or {}).get("pressing") or state.get("pressing") or "normal").strip().lower()
+    if mode in {"original", "modern"}:
+        state["mode"] = mode
+    if formation in FM_FORMATIONS:
+        state["formation"] = formation
+    if pressing in FM_PRESSING:
+        state["pressing"] = pressing
+    emit("football_manager_state", fm_public_state(room))
+
+
+@socketio.on("football_manager_play_match")
+def handle_football_manager_play_match(data=None):
+    _, player_info = resolve_player_for_event(data)
+    if not player_info:
+        return
+    room = resolve_room_for_event(data, player_info)
+    if room.card_mode != "football_manager" or room.status != "playing":
+        return
+    state = room.football_manager or init_football_manager_state(room, player_info.get("username", "Manager"))
+    if state.get("season_over"):
+        emit("football_manager_state", fm_public_state(room))
+        return
+    mode = str((data or {}).get("mode") or state.get("mode") or "original").strip().lower()
+    formation = str((data or {}).get("formation") or state.get("formation") or "balanced").strip().lower()
+    pressing = str((data or {}).get("pressing") or state.get("pressing") or "normal").strip().lower()
+    state["mode"] = mode if mode in {"original", "modern"} else "original"
+    state["formation"] = formation if formation in FM_FORMATIONS else "balanced"
+    state["pressing"] = pressing if pressing in FM_PRESSING else "normal"
+    fixtures = state.get("fixtures", [])
+    round_idx = int(state.get("round", 0))
+    if round_idx >= len(fixtures):
+        state["season_over"] = True
+        room.status = "results"
+        emit_to_room("football_manager_state", fm_public_state(room), room_id=room.room_id)
+        return
+    player_result = None
+    for home_name, away_name in fixtures[round_idx]:
+        home = fm_find_team(state, home_name)
+        away = fm_find_team(state, away_name)
+        if not home or not away:
+            continue
+        hg, ag, log = fm_scoreline(home, away, state, {
+            "formation": state["formation"],
+            "pressing": state["pressing"],
+        })
+        fm_apply_result(home, away, hg, ag)
+        if home.get("is_player") or away.get("is_player"):
+            player_result = {"home": home_name, "away": away_name, "home_goals": hg, "away_goals": ag, "log": log}
+    state["round"] = round_idx + 1
+    state["last_match"] = player_result
+    if state["round"] >= len(fixtures):
+        state["season_over"] = True
+        room.status = "results"
+    emit_to_room("football_manager_state", fm_public_state(room), room_id=room.room_id)
+
+
+@socketio.on("football_manager_new_season")
+def handle_football_manager_new_season(data=None):
+    _, player_info = resolve_player_for_event(data)
+    if not player_info:
+        return
+    room = resolve_room_for_event(data, player_info)
+    if room.card_mode != "football_manager":
+        return
+    room.status = "playing"
+    init_football_manager_state(room, player_info.get("username", "Manager"))
+    emit_to_room("football_manager_state", fm_public_state(room), room_id=room.room_id)
+
+
 @socketio.on("surrender_round")
 def handle_surrender_round(data=None):
     _, player_info = resolve_player_for_event(data)
@@ -4778,6 +5074,12 @@ def handle_surrender_round(data=None):
             "reason": "surrender",
             "sequence_length": room.major_minor_length,
         }, room_id=room.room_id)
+        return
+    if room.card_mode == "football_manager" and room.status in {"playing", "results"}:
+        room.status = "results"
+        if room.football_manager:
+            room.football_manager["season_over"] = True
+        emit_to_room("football_manager_state", fm_public_state(room), room_id=room.room_id)
         return
     is_gomoku_active = room.card_mode == "gomoku" and room.status == "playing"
     if not is_gomoku_active and (not room.grid_data or not solo_or_enough_players(room)):
@@ -5130,14 +5432,14 @@ def handle_join_queue(data=None):
             print(f"[INFO] Ohitetaan join_queue: {username} on jo matchatussa huoneessa {mapped_room_id}.")
             return
     card_mode = str(data.get("card_mode") or "image_word").strip().lower()
-    if card_mode not in {"images", "image_word", "words", "chords", "same_chords", "gomoku", "major_minor"}:
+    if card_mode not in {"images", "image_word", "words", "chords", "same_chords", "gomoku", "major_minor", "football_manager"}:
         card_mode = "image_word"
     target_language = str(data.get("target_language") or "").strip().lower()
     player_info["in_waiting"] = True
     player_info["pref_card_mode"] = card_mode
-    player_info["pref_target_language"] = "" if card_mode in {"images", "chords", "same_chords", "gomoku", "major_minor"} else target_language
+    player_info["pref_target_language"] = "" if card_mode in {"images", "chords", "same_chords", "gomoku", "major_minor", "football_manager"} else target_language
     player_info["pref_ready"] = (
-        card_mode in {"images", "chords", "same_chords", "gomoku", "major_minor"}
+        card_mode in {"images", "chords", "same_chords", "gomoku", "major_minor", "football_manager"}
         or bool(player_info["pref_target_language"])
     )
     room.card_mode = player_info["pref_card_mode"] or room.card_mode
@@ -5162,10 +5464,10 @@ def handle_preference_changed(data=None):
     if not room or sid not in room.players:
         return
     card_mode = str(data.get("card_mode") or "").strip().lower()
-    if card_mode in {"images", "image_word", "words", "chords", "same_chords", "gomoku", "major_minor"}:
+    if card_mode in {"images", "image_word", "words", "chords", "same_chords", "gomoku", "major_minor", "football_manager"}:
         room.players[sid]["pref_card_mode"] = card_mode
     target_language = str(data.get("target_language") or "").strip().lower()
-    if room.players[sid].get("pref_card_mode") in {"images", "chords", "same_chords", "gomoku", "major_minor"}:
+    if room.players[sid].get("pref_card_mode") in {"images", "chords", "same_chords", "gomoku", "major_minor", "football_manager"}:
         target_language = ""
     room.players[sid]["pref_target_language"] = target_language
     pref_chord_audio = str(data.get("chord_audio_type") or "").strip().lower()

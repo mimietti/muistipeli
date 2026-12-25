@@ -1179,6 +1179,17 @@
                         </button>
                     </div>
                 </div>
+                <div class="option-group" id="chordBackPicker" style="display:none;">
+                    <div class="option-group-label" id="labelChordBack">Audio card backs</div>
+                    <div class="option-group-btns">
+                        <button type="button" class="opt-btn active" data-chord-back="hide">
+                            <span class="opt-btn-title" id="chordBackHide">No marking</span>
+                        </button>
+                        <button type="button" class="opt-btn" data-chord-back="show">
+                            <span class="opt-btn-title" id="chordBackShow">♪ Show a note</span>
+                        </button>
+                    </div>
+                </div>
                 <div class="option-group" id="chordTempoPicker" style="display:none;">
                     <div class="option-group-label" id="labelChordTempo">Chord duration: <span id="chordTempoValue">2.5s</span></div>
                     <div style="padding: 4px 8px;">
@@ -1352,6 +1363,9 @@
                 chord_audio_single: "Single chord",
                 chord_audio_progression: "Chord progression",
                 label_chord_audio_type: "Audio",
+                label_chord_back: "Audio card backs",
+                chord_back_hide: "No marking",
+                chord_back_show: "Show a note",
                 label_chord_tempo: "Chord duration",
                 label_major_minor_mode: "Mode",
                 major_minor_single: "One chord",
@@ -1521,6 +1535,9 @@
                 chord_audio_single: "Yksittäinen sointi",
                 chord_audio_progression: "Sointukierto",
                 label_chord_audio_type: "Ääni",
+                label_chord_back: "Äänikorttien selkäpuoli",
+                chord_back_hide: "Ei merkkiä",
+                chord_back_show: "Näytä nuotti",
                 label_chord_tempo: "Soinnun kesto",
                 label_major_minor_mode: "Tila",
                 major_minor_single: "Yksi sointu",
@@ -2047,6 +2064,9 @@
             el("cardModeGomokuTitle").textContent = "⚫⚪ " + t("card_mode_gomoku");
             el("cardModeGomokuDesc").textContent = t("card_mode_gomoku_desc");
             el("labelChordAudioType").textContent = t("label_chord_audio_type");
+            el("labelChordBack").textContent = t("label_chord_back");
+            el("chordBackHide").textContent = t("chord_back_hide");
+            el("chordBackShow").textContent = "♪ " + t("chord_back_show");
             el("chordAudioSingleTitle").textContent = "🎵 " + t("chord_audio_single");
             el("chordAudioProgressionTitle").textContent = "🎼 " + t("chord_audio_progression");
             el("labelChordTempo").innerHTML = t("label_chord_tempo") + ': <span id="chordTempoValue">' + (document.getElementById("chordTempoSlider").value) + "s</span>";
@@ -3355,7 +3375,26 @@
                 document.getElementById("langPicker").style.display = needsLang ? "block" : "none";
             }
 
+            let showChordBacks = localStorage.getItem("preferred_chord_backs") === "show";
+            const chordBackButtons = document.querySelectorAll("[data-chord-back]");
+            function updateChordBackButtons() {
+                chordBackButtons.forEach(btn => {
+                    const active = (btn.dataset.chordBack === "show") === showChordBacks;
+                    btn.classList.toggle("active", active);
+                    btn.setAttribute("aria-pressed", String(active));
+                });
+            }
+            chordBackButtons.forEach(btn => {
+                btn.addEventListener("click", () => {
+                    showChordBacks = btn.dataset.chordBack === "show";
+                    try { localStorage.setItem("preferred_chord_backs", btn.dataset.chordBack); } catch (_) {}
+                    updateChordBackButtons();
+                });
+            });
+            updateChordBackButtons();
+
             function updateChordAudioTypeVisibility() {
+                document.getElementById("chordBackPicker").style.display = selectedCardMode === "chords" ? "block" : "none";
                 const show = ["chords", "same_chords"].includes(selectedCardMode);
                 document.getElementById("chordAudioTypePicker").style.display = show ? "block" : "none";
                 document.getElementById("chordTempoPicker").style.display = (show && selectedChordAudioType === "progression") ? "block" : "none";
@@ -3632,7 +3671,7 @@
                     return;
                 }
                 if (selectedCardMode === "chords") {
-                    const payload = { mode: "chords", card_mode: "chords", ui_language: getLanguage(), chord_audio_type: selectedChordAudioType, chord_tempo: parseFloat(localStorage.getItem("chord_progression_tempo") || "2.5") };
+                    const payload = { mode: "chords", card_mode: "chords", ui_language: getLanguage(), chord_audio_type: selectedChordAudioType, show_chord_backs: showChordBacks, chord_tempo: parseFloat(localStorage.getItem("chord_progression_tempo") || "2.5") };
                     if ((localStorage.getItem("play_mode") || "") === "bot") {
                         payload.bot_difficulty = selectedBotDifficulty;
                     }
